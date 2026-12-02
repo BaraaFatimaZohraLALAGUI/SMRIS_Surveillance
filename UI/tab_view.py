@@ -1,3 +1,15 @@
+"""The two tabs of the application.
+
+Live Feed
+    camera view with channel selection, background-subtraction preview and
+    settings (MoG / MoG2), YOLO model and threshold, detection box color, and
+    the folder where recordings are saved. When detection is enabled, a video is
+    recorded for as long as a person is visible, and indexed in MongoDB.
+
+Playback
+    table of the latest recordings (from MongoDB), with play and delete.
+"""
+
 import datetime
 import os
 import customtkinter as ctk 
@@ -13,9 +25,12 @@ from utils.constants import *
 from CTkColorPicker import *
 from CTkTable import *
 from tkcalendar import Calendar
+from pymongo.errors import PyMongoError
 
 
 class TabView(ctk.CTkTabview):
+    """Holds the whole application state (camera, models, background subtractor, recording) and its widgets."""
+
     def __init__(self, master, **kwargs):
         super().__init__(master, **kwargs)
 
@@ -35,7 +50,7 @@ class TabView(ctk.CTkTabview):
 
         self.rect_color = (255, 255, 0)
 
-        self.camera_ip_address = ctk.StringVar (value="10.1.67.111")
+        self.camera_ip_address = ctk.StringVar (value="10.1.67.111")  # CCTV recorder IP, not used by the local cameras
         self.input_vcap = get_vcap (self.camera_ip_address.get (), channel = 1) # int (self.selected_channel.get ())
         self.out_cap = None
 
@@ -71,13 +86,14 @@ class TabView(ctk.CTkTabview):
         self.ip_entry_field = ctk.CTkEntry (self.cam_ip_frame, textvariable=self.camera_ip_address, corner_radius = 0, font=STANDARD_FONT, border_color= VIOLET_DARK)
         # self.ip_entry_field.pack (side='left', expand=True, fill='x')
 
-        self.channel_label = ctk.CTkLabel (self.camera_frame, text='Channel ' + self.selected_channel.get (), font=('Calibri', 24, 'bold')) 
+        self.channel_label = ctk.CTkLabel (self.camera_frame, text=self.channel_title (1), font=('Calibri', 24, 'bold'))
         self.channel_label.pack (side='top')
 
         self.cam_connect_button = ctk.CTkButton (self.cam_ip_frame, text="Connect", command = self.channel_select, fg_color= VIOLET_DARK, hover_color= VIOLET_LIGHT ,corner_radius = 0, font=STANDARD_FONT, width=200)
         self.cam_connect_button.pack (side='right', expand=False, fill='both')
 
-        self.cam_view = ctk.CTkLabel (self.camera_frame, text='', corner_radius=15) 
+        self.cam_view = ctk.CTkLabel (self.camera_frame, text='', corner_radius=15)
+        self.empty_image = ctk.CTkImage (dark_image=Image.new ('RGB', (1, 1)), size=(1, 1))  # shown with 'Empty frame' when there is no video
         # self.cam_view.pack(expand=False, fill='x', pady=15, padx=40, side='top') 
         self.cam_view.place(relx=.005, rely=.08, relwidth=.99, relheight=.5) 
 
@@ -106,17 +122,20 @@ class TabView(ctk.CTkTabview):
         bottom_right_icon = cv2.cvtColor(cv2.imread ("UI/gfx/BOTTOM_RIGHT.png", -1)[180:, :-100, :], cv2.COLOR_BGR2RGBA) 
         bottom_right_icon = ctk.CTkImage (dark_image=Image.fromarray(bottom_right_icon), size=(35, 35))
 
-        self.channel_top_left = ctk.CTkButton (master=self.channel_selection_frame, image=top_left_icon, text="", command=lambda : self.channel_select (4), font=STANDARD_FONT, fg_color='transparent', bg_color='transparent', border_color=VIOLET_DARK, hover_color = VIOLET_LIGHT ,border_width=2, corner_radius=10)
+        # Top row: the two local cameras (top-left = 1 PC camera, top-right = 2 phone); bottom row: 3 and 4 (no source).
+        # CCTV layout (original): top-left = 4, top-right = 1, bottom-left = 3, bottom-right = 2
+        self.channel_top_left = ctk.CTkButton (master=self.channel_selection_frame, image=top_left_icon, text="", command=lambda : self.channel_select (1), font=STANDARD_FONT, fg_color='transparent', bg_color='transparent', border_color=VIOLET_DARK, hover_color = VIOLET_LIGHT ,border_width=2, corner_radius=10)
         self.channel_top_left.grid (row=0, column=0, sticky='news', padx=5, pady=5)
 
-        self.channel_top_right = ctk.CTkButton (self.channel_selection_frame, image=top_right_icon, text="", command=lambda : self.channel_select (1), font=STANDARD_FONT, fg_color='transparent', bg_color='transparent', border_color=VIOLET_DARK, hover_color = VIOLET_LIGHT ,border_width=2, corner_radius=10)
+        self.channel_top_right = ctk.CTkButton (self.channel_selection_frame, image=top_right_icon, text="", command=lambda : self.channel_select (2), font=STANDARD_FONT, fg_color='transparent', bg_color='transparent', border_color=VIOLET_DARK, hover_color = VIOLET_LIGHT ,border_width=2, corner_radius=10)
         self.channel_top_right.grid (row=0, column=1, sticky='news', padx=5, pady=5)
 
         self.channel_bottom_left = ctk.CTkButton (self.channel_selection_frame, image=bottom_left_icon, text="", command=lambda : self.channel_select (3), font=STANDARD_FONT, fg_color='transparent', bg_color='transparent', border_color=VIOLET_DARK, hover_color = VIOLET_LIGHT, border_width=2, corner_radius=10)
         self.channel_bottom_left.grid (row=1, column=0, sticky='news', padx=5, pady=5)
 
-        self.channel_bottom_right = ctk.CTkButton (self.channel_selection_frame, image=bottom_right_icon, text="", command=lambda : self.channel_select (2), font=STANDARD_FONT,  fg_color='transparent', bg_color='transparent', border_color=VIOLET_DARK, hover_color = VIOLET_LIGHT, border_width=2, corner_radius=10)
+        self.channel_bottom_right = ctk.CTkButton (self.channel_selection_frame, image=bottom_right_icon, text="", command=lambda : self.channel_select (4), font=STANDARD_FONT,  fg_color='transparent', bg_color='transparent', border_color=VIOLET_DARK, hover_color = VIOLET_LIGHT, border_width=2, corner_radius=10)
         self.channel_bottom_right.grid (row=1, column=1, sticky='news', padx=5, pady=5)
+        self.channel_top_left.configure (fg_color=VIOLET_LIGHT)  # the app starts on channel 1
 
         ### Detection control 
         self.detection_frame = ctk.CTkFrame (self.live_frame, bg_color='transparent', corner_radius=10)
@@ -194,7 +213,7 @@ class TabView(ctk.CTkTabview):
 
         MOG2_history_label = ctk.CTkLabel (self.MOG2_params_frame, text= "Number of history entries", font=STANDARD_FONT)
         MOG2_history_label.grid (row=0, column=0, padx=20, pady=5, sticky='w')
-        self.MOG2_history_spinbox = IntSpinbox(self.MOG2_params_frame, width=150, step_size=1, value=self.bgSub_history_states, button_color=VIOLET_DARK, button_hover_color=VIOLET_LIGHT, command=self.MOG_history_spinbox_callback)
+        self.MOG2_history_spinbox = IntSpinbox(self.MOG2_params_frame, width=150, step_size=1, value=self.bgSub_history_states, button_color=VIOLET_DARK, button_hover_color=VIOLET_LIGHT, command=self.MOG2_history_spinbox_callback)
         self.MOG2_history_spinbox.grid(row=0, column=1, padx=20, pady=5, sticky='ew')
 
         mog2_th_label = ctk.CTkLabel (self.MOG2_params_frame, text= "MoG2 Threshold", font=STANDARD_FONT)
@@ -305,18 +324,21 @@ class TabView(ctk.CTkTabview):
         self.data_table_frame.pack(side = 'top', expand=True, fill='x', pady = 0)
         data_cursor = get_records_all()
 
-
-        for entry in data_cursor:
-            row = [entry['Path'], entry['Number of Frames'], entry['Timestamp'] ]
-            self.data.append(row)
+        try:
+            for entry in data_cursor:
+                row = [entry['Path'], entry['Number of Frames'], entry['Timestamp'] ]
+                self.data.append(row)
+        except PyMongoError as e:  # the app still works without the database, the table is just empty
+            print(f'MongoDB is not reachable, the Playback table will be empty: {e}')
 
         self.data_table = CTkTable(self.data_table_frame, column = 3, values = self.data, bg_color = 'transparent', font=STANDARD_FONT, corner_radius = 10, command= self.select_row)
         self.data_table.pack(expand = True, fill = 'both', padx = 0, pady = 0)
 
         self.prev_table_row = -1
 
-        self.data_table.edit_row(len(self.data)-1, corner_radius=0)
-        self.data_table.edit_row(0, corner_radius=0)
+        if self.data:  # an empty table has no rows to edit
+            self.data_table.edit_row(len(self.data)-1, corner_radius=0)
+            self.data_table.edit_row(0, corner_radius=0)
 
         self.play_vid_button = ctk.CTkButton(self.table_manage_frame, width = 120, height= 30, corner_radius= 8, fg_color = GREEN_DARK, hover_color= GREEN_LIGHT, text = 'Play video', command = self.play_video_playback)
         self.play_vid_button.pack(side = 'left', padx=10, pady=10)
@@ -326,6 +348,7 @@ class TabView(ctk.CTkTabview):
 
 
     def pop_calendar(self, event):
+        """Open a calendar with hour/min/sec pickers next to the date fields (the selection is not applied yet)."""
 
         if self.calendar_window and self.calendar_window.winfo_exists():
             self.calendar_window.lift()
@@ -369,10 +392,12 @@ class TabView(ctk.CTkTabview):
         self.calendar_window.mainloop()
 
     def on_calendar_window_close(self):
+        """Forget the calendar window so that it can be opened again."""
         self.calendar_window.destroy()
         self.calendar_window = None
 
     def play_video_playback(self):
+        """Play the recording selected in the table."""
         index = self.prev_table_row
         if index == -1: return
         rec = self.data[index]
@@ -383,6 +408,7 @@ class TabView(ctk.CTkTabview):
         self.open_playback()
 
     def open_playback(self):
+        """Show the next frame of the playback video, and schedule itself again until the video ends."""
         ret, frame = self.playback_vcap.read ()
 
         if ret:
@@ -393,10 +419,12 @@ class TabView(ctk.CTkTabview):
             self.vid_display.after (20, self.open_playback)
 
     def delete_row(self):
+        """Delete the selected recording from the table, MongoDB and the disk."""
         index = self.prev_table_row
         if index != -1:
             self.data_table.delete_row(index)
-            rec = self.data[index]
+            rec = self.data.pop(index)  # keep self.data aligned with the table rows
+            self.prev_table_row = -1
             record = { "Path": rec[0],
                 "Number of Frames": rec[1],
                 "Timestamp": rec[2],
@@ -409,6 +437,7 @@ class TabView(ctk.CTkTabview):
                 print('file not found')  
 
     def select_row(self, event):
+        """Highlight the clicked row of the table and remember it; returns the video path."""
         index = event['row']
         if index == -1 or index == self.prev_table_row:
             return
@@ -420,16 +449,22 @@ class TabView(ctk.CTkTabview):
         return self.data[index][0]
 
     def select_folder(self):
+        """Choose the folder where new recordings are saved."""
         folder_path = ctk.filedialog.askdirectory()
         if folder_path == "": return
         self.storage_path_label.configure (text=folder_path.replace ('/', '\\'))
 
 
     def toggle_bgSub (self):
+        """Show or hide the background-subtraction settings (the switch itself stays visible)."""
+        widgets = (self.bgSub_label, self.bgSub_combo, self.bgSub_view)
         if not self.bgSub_toggle.get ():
-            self.self.bgSub_frame.grid_remove ()
+            for widget in widgets + (self.MOG_params_frame, self.MOG2_params_frame):
+                widget.grid_remove ()
         else:
-            self.self.bgSub_frame.grid ()
+            for widget in widgets:
+                widget.grid ()
+            self.select_bgSubstractor (None)  # shows the parameters of the selected method
 
     def bgRatio_slider_callback (self, event):
         self.bgSub_MOG_bgRatio = self.bgSub_bgRatio_slider.get ()
@@ -437,6 +472,10 @@ class TabView(ctk.CTkTabview):
 
     def MOG_history_spinbox_callback (self):
         self.bgSub_history_states = int (self.MOG_history_spinbox.get ())
+        self.select_bgSubstractor (None)
+
+    def MOG2_history_spinbox_callback (self):
+        self.bgSub_history_states = int (self.MOG2_history_spinbox.get ())
         self.select_bgSubstractor (None)
 
     def nGaussians_spinbox_callback (self):
@@ -449,25 +488,50 @@ class TabView(ctk.CTkTabview):
 
 
     def channel_select(self, channel=1):
+        """Switch the live view to `channel` (1-4) and highlight its button."""
         self.selected_channel.set(channel)
-        self.channel_label.configure(text=f"Channel {channel}")
+        self.channel_label.configure(text=self.channel_title(channel))
+        self.input_vcap.release()  # free the camera first: a webcam or DroidCam accepts only one connection
         self.input_vcap = get_vcap(self.camera_ip_address.get(), channel=channel)
-        
+
         channel_map = {
-            4: self.channel_top_left,
-            1: self.channel_top_right,
+            1: self.channel_top_left,
+            2: self.channel_top_right,
             3: self.channel_bottom_left,
-            2: self.channel_bottom_right
+            4: self.channel_bottom_right
         }
         
         for ch, widget in channel_map.items():
             widget.configure(fg_color=VIOLET_LIGHT if ch == channel else "transparent")
 
 
+    @staticmethod
+    def channel_title (channel):
+        """Title above the live view, e.g. 'Channel 1 - PC camera'."""
+        name = CHANNEL_NAMES.get (channel)
+        return f"Channel {channel} - {name}" if name else f"Channel {channel}"
+
+    @staticmethod
+    def fit_size (widget, frame_size):
+        """Largest (width, height) with the aspect ratio of `frame_size` that fits inside `widget`.
+
+        Lets the live view follow the window size instead of always being 640x480,
+        which did not fit on small screens. Sizes are in CustomTkinter units
+        (before scaling), like the `size` of a CTkImage.
+        """
+        scaling = widget._get_widget_scaling ()
+        width, height = widget.winfo_width () / scaling, widget.winfo_height () / scaling
+        if width < 50 or height < 50:  # the widget has not been laid out yet
+            return frame_size
+        ratio = min (width / frame_size[0], height / frame_size[1])
+        return int (frame_size[0] * ratio), int (frame_size[1] * ratio)
+
     def model_select (self):
+        """Load the YOLO model chosen in the combo box."""
         self.model = load_model(self.selected_model.get ())
 
     def select_bgSubstractor (self, event):
+        """(Re)create the background subtractor with the current method and parameters, and show its settings."""
         self.MOG_params_frame.grid ()
         self.MOG2_params_frame.grid_remove ()
         if self.bgSub_combo.get () == "Mixture-of-Gaussian - MoG":
@@ -480,6 +544,7 @@ class TabView(ctk.CTkTabview):
 
 
     def detection_threshold_adjust (self, value):
+        """Slider callback: minimum confidence of the person detections."""
         self.detection_threshold = round (value, 3)
         self.detection_threshold_value.configure (text=f"{self.detection_threshold:.3f}")
 
@@ -493,13 +558,24 @@ class TabView(ctk.CTkTabview):
 
     
     def color_picker(self):
+        """Choose the color of the detection boxes."""
         pick_color = AskColor()
         color = pick_color.get()
         self.detection_frame_color_button.configure(border_color = color)
         self.rect_color = hex_to_bgr(color)
 
         
-    def open_camera (self): 
+    def open_camera (self):
+        """Process one camera frame, then schedule the next call in 30 ms (the live loop).
+
+        1. read and resize the frame to FRAME_SIZE
+        2. background subtraction: update the foreground-mask preview
+        3. if detection is enabled, run YOLO; the person boxes are drawn on the frame.
+           Recording follows the detections: the first frame with a person opens a
+           new video file, every frame with a person is written to it, and the
+           first frame without a person closes it and saves its record in MongoDB.
+        4. show the frame in the live view
+        """
         ret, frame = self.input_vcap.read() 
         timestamp = datetime.datetime.now(tz=datetime.timezone.utc).strftime("%d-%m-%Y_%H-%M-%S_UTC")
         display_frame = None
@@ -531,11 +607,11 @@ class TabView(ctk.CTkTabview):
                     
             opencv_image = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB) 
 
-            photo_image = ctk.CTkImage (dark_image=Image.fromarray(opencv_image) , size=FRAME_SIZE)
-            self.cam_view.configure(image=photo_image) 
+            photo_image = ctk.CTkImage (dark_image=Image.fromarray(opencv_image) , size=self.fit_size (self.cam_view, FRAME_SIZE))
+            self.cam_view.configure(image=photo_image, text='')
 
         elif display_frame == None or ret == False:
-            self.cam_view.configure (text = 'Empty frame')
-            self.cam_view.configure(image=None) 
+            # image=None would leave the label pointing at a deleted image (TclError), so use a blank 1x1 image
+            self.cam_view.configure (text = 'Empty frame', image=self.empty_image)
     
         self.cam_view.after(30, self.open_camera) 

@@ -1,7 +1,11 @@
+"""Integer spinbox widget for CustomTkinter (an entry with + / - buttons)."""
+
 from typing import Callable, Union
 import customtkinter as ctk
 
 class IntSpinbox(ctk.CTkFrame):
+    """Entry holding an integer, with + and - buttons that change it by `step_size`
+    within [min_val, max_val]. `command` is called after every button press."""
     def __init__(self, *args,
                  width: int = 100,
                  height: int = 32,
@@ -42,8 +46,6 @@ class IntSpinbox(ctk.CTkFrame):
         self.entry.insert(value, str (value))
 
     def add_button_callback(self):
-        if self.command is not None:
-            self.command()
         try:
             value = int(self.entry.get()) + self.step_size
             if value > self.max_val:
@@ -52,10 +54,10 @@ class IntSpinbox(ctk.CTkFrame):
             self.entry.insert(0, value)
         except ValueError:
             return
+        if self.command is not None:  # after the update, so the callback reads the new value
+            self.command()
 
     def subtract_button_callback(self):
-        if self.command is not None:
-            self.command()
         try:
             value = int(self.entry.get()) - self.step_size
             if value < self.min_val:
@@ -64,13 +66,17 @@ class IntSpinbox(ctk.CTkFrame):
             self.entry.insert(0, value)
         except ValueError:
             return
+        if self.command is not None:  # after the update, so the callback reads the new value
+            self.command()
 
     def get(self) -> Union[int, None]:
+        """Current value, or None if the entry does not contain an integer."""
         try:
             return int(self.entry.get())
         except ValueError:
             return None
 
     def set(self, value: int):
+        """Replace the current value."""
         self.entry.delete(0, "end")
         self.entry.insert(0, str(int(value)))

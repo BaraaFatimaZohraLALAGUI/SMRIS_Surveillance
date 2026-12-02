@@ -1,3 +1,5 @@
 .gitignore
 models/
 captures_out2/
+__pycache__/
+*.pyc
